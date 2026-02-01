@@ -1,0 +1,488 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  avatarUrl     String?
+  githubId      String?   @unique
+  githubUsername String?
+  
+  // Auth
+  password      String?   // Nullable for OAuth-only users
+  emailVerified DateTime?
+  
+  // Relations
+  teams         TeamMember[]
+  accounts      Account[]
+  sessions      Session[]
+  
+  // API Keys
+  apiKeys       ApiKey[]
+  
+  // Integrations (external service API keys)
+  integrations  Integration[]
+  
+  // Timestamps
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model ApiKey {
+  id          String    @id @default(cuid())
+  userId      String
+  name        String
+  key         String    @unique
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  createdAt   DateTime  @default(now())
+  
+  @@map("api_keys")
+}
+
+// ============================================
+// TEAMS & ORGANIZATIONS
+// ============================================
+
+model Team {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  avatarUrl   String?
+  
+  // Billing
+  plan        Plan     @default(FREE)
+  stripeCustomerId String?
+  stripeSubscriptionId String?
+  
+  // Limits
+  maxAgents   Int      @default(3)
+  maxWorkflows Int     @default(5)
+  maxExecutions Int   @default(1000)
+  maxMembers  Int      @default(3)
+  
+  // Usage tracking
+  currentExecutions Int @default(0)
+  executionResetAt DateTime @default(now())
+  
+  // Relations
+  members     TeamMember[]
+  repositories Repository[]
+  workflows   Workflow[]
+  agents      Agent[]
+  executions  Execution[]
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@map("teams")
+}
+
+model TeamMember {
+  id     String @id @default(cuid())
+  teamId String
+  userId String
+  role   TeamRole @default(MEMBER)
+  
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  createdAt DateTime @default(now())
+  
+  @@unique([teamId, userId])
+  @@map("team_members")
+}
+
+enum TeamRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum Plan {
+  FREE
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+// ============================================
+// REPOSITORIES
+// ============================================
+
+model Repository {
+  id          String   @id @default(cuid())
+  teamId      String
+  
+  // Git Provider Info
+  provider    GitProvider
+  externalId  String
+  name        String
+  fullName    String
+  description String?
+  private     Boolean  @default(false)
+  url         String
+  cloneUrl    String
+  defaultBranch String @default("main")
+  
+  // Webhook
+  webhookId   String?
+  webhookSecret String?
+  
+  // Relations
+  team        Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  executions  Execution[]
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@unique([teamId, provider, externalId])
+  @@map("repositories")
+}
+
+enum GitProvider {
+  GITHUB
+  GITLAB
+  BITBUCKET
+}
+
+// ============================================
+// AGENTS
+// ============================================
+
+model Agent {
+  id          String    @id @default(cuid())
+  teamId      String
+  
+  // Agent Info
+  type        AgentType
+  name        String
+  description String?
+  status      AgentStatus @default(ACTIVE)
+  
+  // Configuration
+  config      Json      @default("{}")
+  
+  // Relations
+  team        Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  executions  Execution[]
+  workflowStages WorkflowStage[]
+  
+  // Metrics
+  totalExecutions Int @default(0)
+  successRate     Float @default(100)
+  
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  
+  @@map("agents")
+}
+
+enum AgentType {
+  CODE_REVIEW
+  SECURITY_SCAN
+  PERFORMANCE_TEST
+  ACCESSIBILITY_CHECK
+  UNIT_TEST_GENERATOR
+  INTEGRATION_TEST
+  E2E_TEST
+  DOCUMENTATION_CHECK
+  COMPLIANCE_AUDIT
+  BUG_PREDICTOR
+}
+
+enum AgentStatus {
+  ACTIVE
+  PAUSED
+  ERROR
+  MAINTENANCE
+}
+
+// ============================================
+// WORKFLOWS
+// ============================================
+
+model Workflow {
+  id          String   @id @default(cuid())
+  teamId      String
+  
+  // Workflow Info
+  name        String
+  description String?
+  status      WorkflowStatus @default(DRAFT)
+  
+  // Triggers
+  triggers    Json     @default("[]")
+  
+  // Relations
+  team        Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  stages      WorkflowStage[]
+  executions  Execution[]
+  
+  // Metrics
+  executionCount Int @default(0)
+  successRate    Float @default(100)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@map("workflows")
+}
+
+model WorkflowStage {
+  id          String   @id @default(cuid())
+  workflowId  String
+  agentId     String
+  
+  // Stage Info
+  name        String
+  order       Int
+  
+  // Conditions
+  conditions  Json     @default("[]")
+  onFailure   FailureAction @default(STOP)
+  
+  // Relations
+  workflow    Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  agent       Agent    @relation(fields: [agentId], references: [id])
+  
+  @@map("workflow_stages")
+}
+
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum FailureAction {
+  STOP
+  CONTINUE
+  NOTIFY
+}
+
+// ============================================
+// EXECUTIONS
+// ============================================
+
+model Execution {
+  id          String   @id @default(cuid())
+  
+  // Relations
+  teamId      String
+  team        Team     @relation(fields: [teamId], references: [id])
+  
+  workflowId  String?
+  workflow    Workflow? @relation(fields: [workflowId], references: [id])
+  
+  agentId     String
+  agent       Agent    @relation(fields: [agentId], references: [id])
+  
+  repositoryId String?
+  repository  Repository? @relation(fields: [repositoryId], references: [id])
+  
+  // Execution Info
+  status      ExecutionStatus @default(PENDING)
+  
+  // Git Context
+  commitHash  String?
+  branch      String?
+  prNumber    Int?
+  author      String?
+  
+  // Results
+  startedAt   DateTime?
+  completedAt DateTime?
+  duration    Int?      // milliseconds
+  
+  score       Int?      // 0-100
+  summary     String?   @db.Text
+  
+  // Relations
+  logs        ExecutionLog[]
+  issues      Issue[]
+  artifacts   Artifact[]
+  
+  createdAt   DateTime  @default(now())
+  
+  @@map("executions")
+}
+
+model ExecutionLog {
+  id          String   @id @default(cuid())
+  executionId String
+  
+  timestamp   DateTime @default(now())
+  level       LogLevel
+  message     String   @db.Text
+  metadata    Json?
+  
+  execution   Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  
+  @@map("execution_logs")
+}
+
+model Issue {
+  id          String   @id @default(cuid())
+  executionId String
+  
+  // Issue Info
+  severity    IssueSeverity
+  title       String
+  description String    @db.Text
+  
+  // Location
+  filePath    String?
+  lineNumber  Int?
+  column      Int?
+  code        String?   @db.Text
+  
+  // Suggestion
+  suggestion  String?   @db.Text
+  autoFixable Boolean   @default(false)
+  fixed       Boolean   @default(false)
+  
+  // Relations
+  execution   Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  
+  createdAt   DateTime  @default(now())
+  
+  @@map("issues")
+}
+
+model Artifact {
+  id          String   @id @default(cuid())
+  executionId String
+  
+  // Artifact Info
+  type        ArtifactType
+  name        String
+  url         String
+  size        Int       // bytes
+  
+  execution   Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  
+  createdAt   DateTime  @default(now())
+  
+  @@map("artifacts")
+}
+
+enum ExecutionStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+  TIMEOUT
+}
+
+enum LogLevel {
+  DEBUG
+  INFO
+  WARN
+  ERROR
+}
+
+enum IssueSeverity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  INFO
+}
+
+enum ArtifactType {
+  REPORT
+  SCREENSHOT
+  VIDEO
+  LOG
+  CODE
+  COVERAGE
+}
+
+// ============================================
+// INTEGRATIONS (External Service API Keys)
+// ============================================
+
+model Integration {
+  id          String   @id @default(cuid())
+  userId      String
+  
+  // Provider info
+  provider    String   // github, gitlab, openai, slack, etc.
+  name        String   // Display name
+  
+  // Encrypted API key
+  apiKey      String   @db.Text
+  
+  // Additional configuration
+  config      Json     @default("{}")
+  
+  // Status
+  isActive    Boolean  @default(true)
+  
+  // Usage tracking
+  lastUsedAt  DateTime?
+  
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Timestamps
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@unique([userId, provider])
+  @@index([userId])
+  @@index([provider])
+  @@map("integrations")
+}
